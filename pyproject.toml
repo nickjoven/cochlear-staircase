@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cochlear-staircase"
+version = "0.1.0"
+description = "DPOAE-driven passive hearing aid insert design via K-K dispersion and Stern-Brocot mediant mapping"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    {name = "cochlear-staircase contributors"},
+]
+
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+cad = [
+    "cadquery>=2.4",
+    "trimesh>=4.0",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+cochlear-staircase = "cochlear_staircase.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
