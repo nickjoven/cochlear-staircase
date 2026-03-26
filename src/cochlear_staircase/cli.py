@@ -64,7 +64,7 @@ def cmd_design(args):
     from .io import load_dpoae
     from .kk import cochlear_kk_decomposition
     from .stern_brocot import build_tree, map_to_cochlea, identify_surviving
-    from .acoustics import design_cavity_array, assemble_insert, helmholtz_frequency
+    from .acoustics import design_cavity_array, assemble_insert, helmholtz_frequency, design_vent
 
     measurement = load_dpoae(args.csv, ear=args.ear)
     decomp = cochlear_kk_decomposition(measurement)
@@ -74,16 +74,24 @@ def cmd_design(args):
     surviving = identify_surviving(nodes, measurement)
 
     cavities = design_cavity_array(surviving)
-    insert = assemble_insert(cavities, canal_diameter_mm=args.canal_diameter, ear=args.ear)
+
+    # Open-fit vent: let low frequencies pass naturally
+    vent = design_vent(
+        cavity_floor_hz=1500.0,
+        insert_length_mm=12.0,
+    )
+    insert = assemble_insert(cavities, canal_diameter_mm=args.canal_diameter, ear=args.ear, vent=vent)
 
     print(f"Designed {len(cavities)} cavities:")
     for cav in cavities:
-        # Verify roundtrip
         f_check = helmholtz_frequency(cav.volume_mm3, cav.neck_length_mm, cav.neck_diameter_mm)
         print(f"  {cav.target_freq_hz:.0f} Hz → {cav.actual_freq_hz:.0f} Hz "
               f"(V={cav.volume_mm3:.1f} mm³, Q={cav.q_factor:.1f}, "
               f"gain={cav.gain_db:.1f} dB, verify={f_check:.0f} Hz)")
 
+    print(f"\nVent: {vent.diameter_mm:.1f} mm dia, "
+          f"cutoff={vent.cutoff_freq_hz:.0f} Hz, "
+          f"250 Hz loss={vent.low_freq_loss_db:.1f} dB")
     print(f"\nInsert: {insert.canal_diameter_mm:.1f} mm dia, "
           f"{insert.insert_length_mm:.1f} mm long")
     print(f"  Total cavity volume: {insert.total_cavity_volume_mm3:.1f} mm³")
@@ -93,6 +101,12 @@ def cmd_design(args):
         design_data = {
             "ear": args.ear,
             "canal_diameter_mm": args.canal_diameter,
+            "vent": {
+                "diameter_mm": vent.diameter_mm,
+                "length_mm": vent.length_mm,
+                "cutoff_freq_hz": vent.cutoff_freq_hz,
+                "low_freq_loss_db": vent.low_freq_loss_db,
+            },
             "cavities": [
                 {
                     "target_freq_hz": c.target_freq_hz,
@@ -147,7 +161,7 @@ def cmd_pipeline(args):
     from .io import load_dpoae
     from .kk import cochlear_kk_decomposition
     from .stern_brocot import build_tree, map_to_cochlea, identify_surviving
-    from .acoustics import design_cavity_array, assemble_insert, combined_response
+    from .acoustics import design_cavity_array, assemble_insert, combined_response, design_vent
 
     measurement = load_dpoae(args.csv, ear=args.ear)
     print(f"Loaded DPOAE: {len(measurement.f2_hz)} frequencies")
@@ -162,17 +176,24 @@ def cmd_pipeline(args):
           f"{len(surviving.dead_nodes)} dead")
 
     cavities = design_cavity_array(surviving)
+
+    # Open-fit vent for sub-1500 Hz natural pass-through
+    vent = design_vent(cavity_floor_hz=1500.0, insert_length_mm=12.0)
+    print(f"Open-fit vent: {vent.diameter_mm:.1f} mm dia, "
+          f"cutoff={vent.cutoff_freq_hz:.0f} Hz, "
+          f"250 Hz loss={vent.low_freq_loss_db:.1f} dB")
+
     if not cavities:
         print("No cavities needed — hearing within normal range.")
-        return
+        print("Vent-only insert provides natural low-frequency path.")
 
-    insert = assemble_insert(cavities, canal_diameter_mm=7.5, ear=args.ear)
+    insert = assemble_insert(cavities, canal_diameter_mm=7.5, ear=args.ear, vent=vent)
     print(f"Designed {len(cavities)} cavities, "
           f"total volume: {insert.total_cavity_volume_mm3:.1f} mm³")
 
     # Verify frequency response
     freqs = np.logspace(np.log10(500), np.log10(10000), 200)
-    response = combined_response(cavities, freqs)
+    response = combined_response(cavities, freqs, vent=vent)
     peak_gain = float(np.max(response))
     print(f"Peak passive gain: {peak_gain:.1f} dB")
 
@@ -192,6 +213,12 @@ def cmd_pipeline(args):
         design_data = {
             "ear": args.ear,
             "canal_diameter_mm": 7.5,
+            "vent": {
+                "diameter_mm": vent.diameter_mm,
+                "length_mm": vent.length_mm,
+                "cutoff_freq_hz": vent.cutoff_freq_hz,
+                "low_freq_loss_db": vent.low_freq_loss_db,
+            },
             "cavities": [
                 {
                     "target_freq_hz": c.target_freq_hz,

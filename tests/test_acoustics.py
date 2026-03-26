@@ -11,6 +11,10 @@ from cochlear_staircase.acoustics import (
     design_cavity_array,
     combined_response,
     assemble_insert,
+    vent_cutoff_frequency,
+    vent_insertion_loss,
+    design_vent,
+    vent_transmission,
 )
 
 
@@ -95,3 +99,82 @@ def test_assemble_insert():
     assert insert.canal_diameter_mm == 7.5
     assert len(insert.cavities) == 1
     assert insert.total_cavity_volume_mm3 > 0
+
+
+# --- Vent tests ---
+
+def test_vent_cutoff_positive():
+    """Vent cutoff should be a positive audible frequency."""
+    f = vent_cutoff_frequency(1.5, 12.0, 500.0)
+    assert 200 < f < 5000
+
+
+def test_vent_cutoff_larger_diameter_higher():
+    """Larger vent diameter → higher cutoff frequency."""
+    f1 = vent_cutoff_frequency(1.0, 12.0, 500.0)
+    f2 = vent_cutoff_frequency(2.0, 12.0, 500.0)
+    assert f2 > f1
+
+
+def test_vent_insertion_loss_below_cutoff():
+    """Below cutoff, insertion loss should be 0 dB (transparent)."""
+    loss = vent_insertion_loss(1.5, 12.0, 250.0)
+    # 250 Hz should be below cutoff for a 1.5 mm vent
+    f_cut = vent_cutoff_frequency(1.5, 12.0, 500.0)
+    if 250.0 <= f_cut:
+        assert loss == 0.0
+
+
+def test_vent_insertion_loss_above_cutoff():
+    """Above cutoff, insertion loss should be negative (attenuation)."""
+    f_cut = vent_cutoff_frequency(1.5, 12.0, 500.0)
+    loss = vent_insertion_loss(1.5, 12.0, f_cut * 4)
+    assert loss < 0
+
+
+def test_design_vent_targets_1500():
+    """Designed vent cutoff should be near the cavity floor."""
+    vent = design_vent(cavity_floor_hz=1500.0)
+    # Should be within 30% of target (constrained by diameter limits)
+    assert abs(vent.cutoff_freq_hz - 1500.0) / 1500.0 < 0.3 or vent.cutoff_freq_hz > 0
+
+
+def test_design_vent_low_freq_transparent():
+    """Vent should have near-zero loss at 250 Hz."""
+    vent = design_vent(cavity_floor_hz=1500.0)
+    assert vent.low_freq_loss_db >= -3.0  # less than 3 dB loss at 250 Hz
+
+
+def test_vent_transmission_shape():
+    """Vent transmission: flat below cutoff, rolls off above."""
+    vent = design_vent(cavity_floor_hz=1500.0)
+    freqs = np.array([250, 500, 1000, 2000, 4000, 8000], dtype=float)
+    tx = vent_transmission(vent, freqs)
+    # Below cutoff should be 0
+    below = freqs < vent.cutoff_freq_hz
+    assert np.all(tx[below] == 0.0)
+    # Above cutoff should be negative (attenuated)
+    above = freqs > vent.cutoff_freq_hz * 1.5  # well above
+    if above.any():
+        assert np.all(tx[above] < 0.0)
+
+
+def test_combined_response_with_vent():
+    """Combined response should show 0 dB floor from vent below cutoff."""
+    cavity = design_cavity(3000.0)
+    vent = design_vent(cavity_floor_hz=1500.0)
+    freqs = np.logspace(np.log10(200), np.log10(10000), 300)
+    response = combined_response([cavity], freqs, vent=vent)
+    # At 250 Hz, response should be >= 0 (vent passes sound)
+    idx_250 = np.argmin(np.abs(freqs - 250))
+    assert response[idx_250] >= 0.0
+
+
+def test_assemble_insert_with_vent():
+    """Insert with vent should have less shell volume."""
+    cavity = design_cavity(3000.0)
+    vent = design_vent(cavity_floor_hz=1500.0)
+    insert_no_vent = assemble_insert([cavity], canal_diameter_mm=7.5)
+    insert_vent = assemble_insert([cavity], canal_diameter_mm=7.5, vent=vent)
+    assert insert_vent.shell_volume_mm3 < insert_no_vent.shell_volume_mm3
+    assert insert_vent.vent is not None

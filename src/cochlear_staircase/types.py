@@ -117,6 +117,30 @@ class HelmholtzCavity:
 
 
 @dataclass
+class VentSpec:
+    """Open-fit vent specification.
+
+    The vent is a through-bore that lets low frequencies pass naturally,
+    avoiding the need for electronic amplification below the cavity floor.
+    It acts as an acoustic high-pass on the occlusion effect and a
+    low-pass for natural sound transmission.
+
+    Attributes:
+        diameter_mm: vent bore diameter.
+        length_mm: vent length (= insert length).
+        cutoff_freq_hz: -3 dB crossover frequency — below this,
+            natural sound dominates; above, cavities take over.
+        low_freq_loss_db: estimated insertion loss at 250 Hz
+            (should be near 0 for a well-sized vent).
+    """
+
+    diameter_mm: float
+    length_mm: float
+    cutoff_freq_hz: float
+    low_freq_loss_db: float
+
+
+@dataclass
 class InsertGeometry:
     """Complete hearing aid insert geometry.
 
@@ -127,6 +151,7 @@ class InsertGeometry:
         wall_thickness_mm: shell wall thickness.
         bore_diameter_mm: sound bore diameter.
         cavities: list of Helmholtz cavities.
+        vent: open-fit vent specification (None = fully occluding).
         total_cavity_volume_mm3: sum of all cavity volumes.
         shell_volume_mm3: volume of the outer shell.
     """
@@ -137,5 +162,6 @@ class InsertGeometry:
     wall_thickness_mm: float = 0.4
     bore_diameter_mm: float = 2.0
     cavities: list[HelmholtzCavity] = field(default_factory=list)
+    vent: Optional[VentSpec] = None
     total_cavity_volume_mm3: float = 0.0
     shell_volume_mm3: float = 0.0

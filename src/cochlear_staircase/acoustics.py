@@ -9,7 +9,7 @@ within fabrication and volume constraints.
 import numpy as np
 from scipy.optimize import minimize_scalar
 
-from .types import HelmholtzCavity, InsertGeometry, SurvivingMediants
+from .types import HelmholtzCavity, InsertGeometry, SurvivingMediants, VentSpec
 
 # Speed of sound in air at body temperature (37°C), m/s
 C_AIR = 353.0
@@ -218,20 +218,24 @@ def design_cavity_array(
 def combined_response(
     cavities: list[HelmholtzCavity],
     freqs_hz: np.ndarray,
+    vent: VentSpec | None = None,
 ) -> np.ndarray:
-    """Compute the combined frequency response of a cavity array.
+    """Compute the combined frequency response of a cavity array + vent.
 
     Each cavity contributes a Lorentzian response centered on its
-    resonance frequency with width determined by Q factor.
+    resonance frequency with width determined by Q factor.  If a vent
+    is present, the low-frequency path shows 0 dB (natural pass-through)
+    below cutoff — the vent doesn't add gain, it preserves what's there.
 
     Args:
         cavities: list of designed cavities.
         freqs_hz: frequency grid to evaluate on.
+        vent: optional vent spec for open-fit low-frequency path.
 
     Returns:
         Combined gain in dB at each frequency.
     """
-    response = np.zeros_like(freqs_hz)
+    cavity_response = np.zeros_like(freqs_hz)
 
     for cavity in cavities:
         f0 = cavity.actual_freq_hz
@@ -243,15 +247,142 @@ def combined_response(
 
         # Lorentzian response: G(f) = gain / (1 + Q²·((f/f0) - (f0/f))²)
         x = freqs_hz / f0
-        response += gain / (1 + Q ** 2 * (x - 1.0 / x) ** 2)
+        cavity_response += gain / (1 + Q ** 2 * (x - 1.0 / x) ** 2)
 
-    return response
+    if vent is None:
+        return cavity_response
+
+    # Vent path: 0 dB below cutoff (natural), rolls off above
+    vent_path = vent_transmission(vent, freqs_hz)
+
+    # The ear hears whichever path is louder at each frequency.
+    # Below cutoff: vent dominates (0 dB natural).
+    # Above cutoff: cavities dominate (positive gain).
+    # At crossover: smooth handoff — take the max of the two paths.
+    return np.maximum(cavity_response, vent_path)
+
+
+def vent_cutoff_frequency(
+    vent_diameter_mm: float,
+    vent_length_mm: float,
+    residual_volume_mm3: float = 500.0,
+) -> float:
+    """Compute the acoustic cutoff frequency of an open vent.
+
+    The vent + residual ear canal volume form a Helmholtz resonator.
+    Below this frequency, sound passes through the vent with near-zero
+    insertion loss.  Above it, the vent becomes acoustically opaque
+    and the insert's cavities dominate.
+
+    Args:
+        vent_diameter_mm: vent bore diameter.
+        vent_length_mm: vent length (insert thickness).
+        residual_volume_mm3: air volume between insert tip and eardrum.
+            Typical adult: 400-700 mm³.
+
+    Returns:
+        Cutoff frequency in Hz.
+    """
+    return helmholtz_frequency(residual_volume_mm3, vent_length_mm, vent_diameter_mm)
+
+
+def vent_insertion_loss(
+    vent_diameter_mm: float,
+    vent_length_mm: float,
+    freq_hz: float,
+) -> float:
+    """Estimate insertion loss through the vent at a given frequency.
+
+    Below cutoff the vent is transparent (loss ~ 0 dB).  Above cutoff
+    the loss rolls off at ~12 dB/octave (second-order high-pass on
+    the transmitted sound).
+
+    Returns:
+        Insertion loss in dB (negative = attenuation).
+    """
+    f_cut = vent_cutoff_frequency(vent_diameter_mm, vent_length_mm)
+    if f_cut <= 0 or freq_hz <= 0:
+        return 0.0
+    ratio = freq_hz / f_cut
+    if ratio <= 1.0:
+        return 0.0
+    # Second-order rolloff above cutoff
+    return float(-12.0 * np.log2(ratio))
+
+
+def design_vent(
+    cavity_floor_hz: float = 1500.0,
+    insert_length_mm: float = 12.0,
+    residual_volume_mm3: float = 500.0,
+    min_diameter_mm: float = 0.8,
+    max_diameter_mm: float = 3.0,
+) -> VentSpec:
+    """Design an open-fit vent with cutoff at the cavity floor.
+
+    The vent diameter is chosen so that its acoustic cutoff matches
+    the lowest frequency the passive cavities can reach.  Below this,
+    natural sound passes through; above, cavities provide gain.
+
+    Args:
+        cavity_floor_hz: lowest frequency the cavities cover.
+        insert_length_mm: insert thickness (= vent length).
+        residual_volume_mm3: residual canal volume to eardrum.
+        min_diameter_mm: minimum printable vent diameter.
+        max_diameter_mm: maximum vent diameter (structural limit).
+
+    Returns:
+        VentSpec with optimized diameter.
+    """
+    # Solve: f_cut = (c/2π)√(A/(V·L_eff)) = cavity_floor_hz
+    # A = π·r², L_eff = L + 1.7r
+    # Iterate since L_eff depends on r
+    best_d = min_diameter_mm
+    best_error = float("inf")
+
+    for d_mm in np.linspace(min_diameter_mm, max_diameter_mm, 200):
+        f_cut = vent_cutoff_frequency(d_mm, insert_length_mm, residual_volume_mm3)
+        error = abs(f_cut - cavity_floor_hz)
+        if error < best_error:
+            best_error = error
+            best_d = d_mm
+
+    actual_cutoff = vent_cutoff_frequency(best_d, insert_length_mm, residual_volume_mm3)
+    loss_250 = vent_insertion_loss(best_d, insert_length_mm, 250.0)
+
+    return VentSpec(
+        diameter_mm=float(best_d),
+        length_mm=insert_length_mm,
+        cutoff_freq_hz=float(actual_cutoff),
+        low_freq_loss_db=float(loss_250),
+    )
+
+
+def vent_transmission(
+    vent: VentSpec,
+    freqs_hz: np.ndarray,
+    residual_volume_mm3: float = 500.0,
+) -> np.ndarray:
+    """Compute vent transmission gain across frequency.
+
+    Returns 0 dB below cutoff (transparent), rolls off above.
+    This is the natural-sound path — not amplification, just
+    what gets through the vent.
+    """
+    f_cut = vent.cutoff_freq_hz
+    if f_cut <= 0:
+        return np.zeros_like(freqs_hz)
+
+    transmission = np.zeros_like(freqs_hz)
+    above = freqs_hz > f_cut
+    transmission[above] = -12.0 * np.log2(freqs_hz[above] / f_cut)
+    return transmission
 
 
 def assemble_insert(
     cavities: list[HelmholtzCavity],
     canal_diameter_mm: float = 7.5,
     ear: str = "right",
+    vent: VentSpec | None = None,
 ) -> InsertGeometry:
     """Assemble a complete insert geometry from cavities.
 
@@ -259,13 +390,14 @@ def assemble_insert(
         cavities: designed Helmholtz cavities.
         canal_diameter_mm: ear canal diameter.
         ear: "left" or "right".
+        vent: open-fit vent spec (None = fully occluding).
 
     Returns:
         InsertGeometry with all dimensions.
     """
     total_cav_vol = sum(c.volume_mm3 for c in cavities)
 
-    # Shell volume estimate: cylinder minus bore minus cavities
+    # Shell volume estimate: cylinder minus bore minus cavities minus vent
     r = canal_diameter_mm / 2
     length = 12.0
     bore_r = 1.0
@@ -273,7 +405,12 @@ def assemble_insert(
 
     outer_vol = np.pi * r ** 2 * length
     bore_vol = np.pi * bore_r ** 2 * length
-    shell_vol = outer_vol - bore_vol - total_cav_vol
+    vent_vol = 0.0
+    if vent is not None:
+        vent_r = vent.diameter_mm / 2
+        vent_vol = np.pi * vent_r ** 2 * vent.length_mm
+
+    shell_vol = outer_vol - bore_vol - total_cav_vol - vent_vol
 
     return InsertGeometry(
         ear=ear,
@@ -282,6 +419,7 @@ def assemble_insert(
         wall_thickness_mm=wall,
         bore_diameter_mm=2.0,
         cavities=list(cavities),
+        vent=vent,
         total_cavity_volume_mm3=total_cav_vol,
         shell_volume_mm3=max(0.0, shell_vol),
     )
